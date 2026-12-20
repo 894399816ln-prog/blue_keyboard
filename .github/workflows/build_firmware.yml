@@ -3,30 +3,45 @@ name: Build ESP32-S3 Unicode HID Firmware
 on:
   push:
   workflow_dispatch:
+    inputs:
+      extra_cpp_flags:
+        description: '可选额外 -D 编译宏（如无屏幕/无灯报错可填 -DNO_DISPLAY=1 -DNO_LED=1 -DNO_RGB_LED=1）'
+        required: false
+        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.3.2
     steps:
-      - name: Mark workspace safe for git
-        run: git config --global --add safe.directory '*'
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build ESP32-S3 Firmware & Merge Binary
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 Core 3.3.1 & Libraries
         run: |
-          . $IDF_PATH/export.sh
-          cd blue_keyboard
-          if [ ! -f CMakeLists.txt ]; then
-            echo "ERROR: blue_keyboard/CMakeLists.txt not found. This repo is an Arduino (.ino) project, not an ESP-IDF CMake project."
-            exit 1
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.1
+          arduino-cli lib install FastLED NimBLE-Arduino Adafruit_SPIFlash || true
+
+      - name: Compile blue_keyboard.ino (ESP32-S3)
+        run: |
+          EXTRA_FLAGS="${{ github.event.inputs.extra_cpp_flags }}"
+          mkdir -p dist
+          arduino-cli compile \
+            --fqbn "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PartitionScheme=huge_app" \
+            --libraries ./lib \
+            --build-property "compiler.cpp.extra_flags=${EXTRA_FLAGS}" \
+            --export-binaries \
+            --output-dir ./dist \
+            ./blue_keyboard
+          MERGED_BIN=$(find ./dist -name "*.merged.bin" | head -n 1)
+          if [ -n "$MERGED_BIN" ]; then
+            cp "$MERGED_BIN" ./esp32s3_unicode_hid_merged_0x0.bin
           fi
-          idf.py set-target esp32s3
-          idf.py build
-          cd build
-          esptool.py --chip esp32s3 merge_bin -o ../../esp32s3_unicode_hid_merged_0x0.bin @flash_args
 
       - name: Upload Merged Firmware (.bin)
         uses: actions/upload-artifact@v4
@@ -34,6 +49,4 @@ jobs:
           name: esp32s3-unicode-hid-firmware
           path: |
             esp32s3_unicode_hid_merged_0x0.bin
-            blue_keyboard/build/bootloader/bootloader.bin
-            blue_keyboard/build/partition_table/partition-table.bin
-            blue_keyboard/build/*.bin
+            dist/*.bin
