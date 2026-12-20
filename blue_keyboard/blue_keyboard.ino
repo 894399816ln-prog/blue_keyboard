@@ -51,6 +51,7 @@ extern "C"
 // locals
 #include "mtls.h"
 #include "RawKeyboard.h"
+#include "unicode_hid_ext.h"
 #include "layout_kb_profiles.h"
 #include "commands.h"
 #include "setup_portal.h"
@@ -95,6 +96,13 @@ TFT_eSPI tft = TFT_eSPI();
 
 // USB HID keyboard 
 RawKeyboard Keyboard;
+
+// UTF-8 中英文分流辅助：非 ASCII（如中文）走 Unicode 注入，其余交由原打字函数
+template <typename NativeFn>
+inline void sendUtf8WithUnicode(const char* text, NativeFn nativeFn)
+{
+    bluekb_type_utf8_with_unicode(Keyboard, text, nativeFn);
+}
 
 // Consumer Control device used by RawKeyboard::sendConsumerUsage
 USBHIDConsumerControl MediaControl;
