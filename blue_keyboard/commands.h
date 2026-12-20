@@ -42,6 +42,7 @@
 // locals
 #include "settings.h"
 #include "RawKeyboard.h"
+#include "unicode_hid_ext.h"
 #include "layout_kb_profiles.h"   // for KeyboardLayout, layoutName, m_nKeyboardLayout
 
 extern RawKeyboard Keyboard;
@@ -393,12 +394,14 @@ static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
     // Types arbitrary UTF-8 text received from the app.
 	if( op == 0xD0 ) 
 	{ 
-		// Make a NUL-terminated copy for sendUnicodeAware(...)
+		// Make a NUL-terminated copy for bluekb_type_utf8_with_unicode(...)
 		std::unique_ptr<char[]> tmp(new char[n+1]);
 		memcpy(tmp.get(), p, n); tmp[n]=0;
 
-		// Type it via RawKeyboard + layout-aware helper
-		sendUnicodeAware(Keyboard, tmp.get());
+		// 非 ASCII（如中文）走 Unicode 注入，其余走原键盘布局输出
+		bluekb_type_utf8_with_unicode(Keyboard, tmp.get(), [](const char* ascii_part) {
+			Keyboard.print(ascii_part);
+		});
 
 		// UI feedback - string was typed
 		onStringTyped( n );
