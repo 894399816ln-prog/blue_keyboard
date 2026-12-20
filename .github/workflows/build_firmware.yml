@@ -14,81 +14,105 @@ jobs:
       - name: Install Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
-      - name: Install ESP32 Core 3.3.1 & Required Libraries
+      - name: Install ESP32 Core 3.3.1 & Headless Libraries
         run: |
           arduino-cli config init --overwrite
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.1
 
-          # 安装基础依赖库
-          arduino-cli lib install "FastLED" "NimBLE-Arduino" "Adafruit SPIFlash" "TFT_eSPI" || true
+          # 只安装无屏固件需要的库（绝不安装原版 TFT_eSPI，避免在 Core 3.3.1 下编译报错）
+          arduino-cli lib install "FastLED" "NimBLE-Arduino"
 
-          # 按 DEVELOPMENT_HOWTO.md 要求安装 QRCode 并重命名为 my_qrcode.c / my_qrcode.h
+          # 按 DEVELOPMENT_HOWTO.md 安装 QRCode 并重命名为 my_qrcode.c / my_qrcode.h（供配网页面使用）
           ARDUINO_LIB_DIR="$HOME/Arduino/libraries"
           mkdir -p "$ARDUINO_LIB_DIR"
           rm -rf "$ARDUINO_LIB_DIR/QRCode"
           git clone --depth 1 https://github.com/ricmoo/QRCode.git "$ARDUINO_LIB_DIR/QRCode"
           mv "$ARDUINO_LIB_DIR/QRCode/src/qrcode.h" "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.h"
           mv "$ARDUINO_LIB_DIR/QRCode/src/qrcode.c" "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.c"
-          sed -i 's/"qrcode\.h"/"my_qrcode.h"/g' "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.c"
+          sed -i 's/qrcode\.h/my_qrcode.h/g' "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.c"
 
-          # 同步仓库 ./lib 目录下的定制文件（若存在）
-          if [ -d "./lib" ]; then
-            for item in ./lib/*; do
-              if [ -d "$item" ]; then
-                cp -rf "$item" "$ARDUINO_LIB_DIR/"
-              fi
-            done
-            if [ -d "$ARDUINO_LIB_DIR/TFT_eSPI/User_Setups" ]; then
-              find ./lib -maxdepth 2 -name "Setup*.h" -exec cp -f {} "$ARDUINO_LIB_DIR/TFT_eSPI/User_Setups/" \; || true
-            fi
-          fi
-
-      - name: Configure settings.h for Generic Dark & Compile
+      - name: Compile Generic Dark & With-LED Variants
+        shell: bash
         run: |
-          python3 - << 'EOF'
-          import pathlib, re
+          set -euo pipefail
+          cp blue_keyboard/settings.h /tmp/settings.h.orig
+          echo "=== Original blue_keyboard/settings.h ==="
+          cat /tmp/settings.h.orig
 
-          p = pathlib.Path("blue_keyboard/settings.h")
-          text = p.read_text(encoding="utf-8")
-          print("=== Original settings.h ===")
-          print(text)
+          configure_variant() {
+            local VARIANT="$1"
+            python3 - "$VARIANT" << 'EOF'
+          import pathlib, re, sys
 
-          board_defs = re.findall(r'^\s*#\s*define\s+(BLUKEY_BOARD_[A-Z0-9_]+)\b', text, flags=re.M)
-          dark_macro = next((b for b in board_defs if "DARK" in b or "GENERIC" in b), None)
-          if dark_macro:
-              print(f"Switching BLUKEY_BOARD to {dark_macro}")
-              text = re.sub(
-                  r'^(\s*#\s*define\s+BLUKEY_BOARD\s+)BLUKEY_BOARD_[A-Z0-9_]+',
-                  rf'\g<1>{dark_macro}',
-                  text,
-                  flags=re.M
-              )
+          variant = sys.argv[1]
+          text = pathlib.Path("/tmp/settings.h.orig").read_text(encoding="utf-8")
 
+          # 确保 settings.h 不会把 NO_DISPLAY 重新改回 0
+          text = re.sub(r'^\s*#\s*undef\s+NO_DISPLAY\b.*$', '', text, flags=re.M)
           text = re.sub(r'^(\s*#\s*define\s+NO_DISPLAY\s+)0\b', r'\g<1>1', text, flags=re.M)
-          text = re.sub(r'^(\s*#\s*define\s+NO_LED\s+)0\b', r'\g<1>1', text, flags=re.M)
-          text += "\n#undef NO_DISPLAY\n#define NO_DISPLAY 1\n#undef NO_LED\n#define NO_LED 1\n"
-          p.write_text(text, encoding="utf-8")
+
+          board_matches = list(re.finditer(r'^\s*#\s*define\s+(BLUKEY_BOARD_[A-Z0-9_]+)\b.*$', text, flags=re.M))
+          board_names = [m.group(1) for m in board_matches]
+
+          target_macro = None
+          if variant == "generic_dark":
+              target_macro = next((b for b in board_names if "DARK" in b or "GENERIC" in b), None)
+          elif variant == "with_led":
+              target_macro = next((b for b in board_names if "ZERO" in b), None)
+
+          if target_macro and board_matches:
+              # 注释掉原有的 #define BLUKEY_BOARD 选择行，并在板型常量列表之后插入目标板型
+              text = re.sub(r'^(\s*#\s*define\s+BLUKEY_BOARD\s+)', r'// \1', text, flags=re.M)
+              board_matches = list(re.finditer(r'^\s*#\s*define\s+(BLUKEY_BOARD_[A-Z0-9_]+)\b.*$', text, flags=re.M))
+              insert_pos = board_matches[-1].end()
+              text = text[:insert_pos] + f"\n#define BLUKEY_BOARD {target_macro}\n" + text[insert_pos:]
+              print(f"[{variant}] Selected board macro: {target_macro}")
+          elif variant == "generic_dark":
+              text += "\n#undef NO_LED\n#define NO_LED 1\n"
+              print(f"[{variant}] No DARK/GENERIC macro found; set NO_LED=1 in settings.h")
+
+          pathlib.Path("blue_keyboard/settings.h").write_text(text, encoding="utf-8")
           EOF
+          }
 
-          mkdir -p dist
-          arduino-cli compile \
-            --fqbn "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PartitionScheme=huge_app" \
-            --build-property "compiler.cpp.extra_flags=-include FastLED.h" \
-            --export-binaries \
-            --output-dir ./dist \
-            ./blue_keyboard
+          compile_one() {
+            local OUT_DIR="$1"
+            local OUT_NAME="$2"
+            rm -rf "$OUT_DIR"
+            mkdir -p "$OUT_DIR"
 
-          ls -lh ./dist
-          MERGED_BIN=$(find ./dist -name "*.merged.bin" | head -n 1)
-          if [ -n "$MERGED_BIN" ]; then
-            cp "$MERGED_BIN" ./bluekb_firmware_v2.1.0_esp32s3_generic_dark_unicode.bin
-            cp "$MERGED_BIN" ./esp32s3_unicode_hid_merged_0x0.bin
-          else
-            echo "ERROR: *.merged.bin was not generated!"
-            exit 1
-          fi
+            if ! arduino-cli compile \
+              --fqbn "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PartitionScheme=huge_app" \
+              --build-property "compiler.cpp.extra_flags=-DNO_DISPLAY=1" \
+              --build-property "compiler.c.extra_flags=-DNO_DISPLAY=1" \
+              --export-binaries \
+              --output-dir "$OUT_DIR" \
+              ./blue_keyboard 2>&1 | tee build.log; then
+              echo "================ 关键编译错误摘要 (ERROR SUMMARY) ================"
+              grep -n -E -C 4 "fatal error:|error:|undefined reference" build.log || tail -n 80 build.log
+              exit 1
+            fi
+
+            local MERGED_BIN
+            MERGED_BIN=$(find "$OUT_DIR" -name "*.merged.bin" | head -n 1)
+            if [ -z "$MERGED_BIN" ]; then
+              echo "ERROR: *.merged.bin was not generated in $OUT_DIR"
+              exit 1
+            fi
+            cp "$MERGED_BIN" "./$OUT_NAME"
+            echo "Generated: $OUT_NAME"
+          }
+
+          # 1) 编译官方 generic_dark 对齐版
+          configure_variant "generic_dark"
+          compile_one "./dist_dark" "bluekb_firmware_v2.1.0_esp32s3_generic_dark_unicode.bin"
+          cp ./bluekb_firmware_v2.1.0_esp32s3_generic_dark_unicode.bin ./esp32s3_unicode_hid_merged_0x0.bin
+
+          # 2) 编译保留板载状态灯版（可选备用）
+          configure_variant "with_led"
+          compile_one "./dist_led" "bluekb_firmware_v2.1.0_esp32s3_with_led_unicode.bin" || echo "Optional with_led build skipped"
 
       - name: Upload Merged Firmware (.bin)
         uses: actions/upload-artifact@v4
@@ -96,5 +120,6 @@ jobs:
           name: esp32s3-unicode-hid-firmware
           path: |
             bluekb_firmware_v2.1.0_esp32s3_generic_dark_unicode.bin
+            bluekb_firmware_v2.1.0_esp32s3_with_led_unicode.bin
             esp32s3_unicode_hid_merged_0x0.bin
-            dist/*.bin
+            dist_dark/*.bin
