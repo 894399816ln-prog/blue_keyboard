@@ -4,10 +4,10 @@ on:
   push:
   workflow_dispatch:
     inputs:
-      extra_cpp_flags:
-        description: '可选额外 -D 编译宏（默认已包含 generic_dark 无屏/无灯宏）'
+      board_macro:
+        description: '可选：手动指定板型宏（留空则自动从 pin_config.h 识别 generic_dark 宏）'
         required: false
-        default: '-DNO_DISPLAY=1 -DNO_LED=1 -DNO_RGB_LED=1'
+        default: ''
 
 jobs:
   build:
@@ -19,30 +19,82 @@ jobs:
       - name: Install Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
-      - name: Install ESP32 Core 3.3.1 & Libraries
+      - name: Install ESP32 Core 3.3.1 & Required Libraries
         run: |
           arduino-cli config init --overwrite
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.1
-          arduino-cli lib install FastLED NimBLE-Arduino Adafruit_SPIFlash TFT_eSPI || true
 
-      - name: Compile blue_keyboard.ino (ESP32-S3 Generic Dark)
+          # 安装官方依赖库
+          arduino-cli lib install "FastLED" "NimBLE-Arduino" "Adafruit SPIFlash" "TFT_eSPI" || true
+
+          # 如果仓库 ./lib 目录下自带定制库（如定制 TFT_eSPI User_Setups 或 QRCode），同步覆盖到 Arduino 库目录
+          ARDUINO_LIB_DIR="$HOME/Arduino/libraries"
+          mkdir -p "$ARDUINO_LIB_DIR"
+          if [ -d "./lib" ]; then
+            echo "=== Found ./lib directory contents ==="
+            ls -la ./lib
+            for item in ./lib/*; do
+              if [ -d "$item" ]; then
+                libname=$(basename "$item")
+                cp -rf "$item" "$ARDUINO_LIB_DIR/"
+                echo "Copied bundled library: $libname"
+              fi
+            done
+            # 按 DEVELOPMENT_HOWTO.md 同步定制 TFT_eSPI 配置头文件（若存在）
+            if [ -d "$ARDUINO_LIB_DIR/TFT_eSPI/User_Setups" ]; then
+              find ./lib -maxdepth 2 -name "Setup*.h" -exec cp -f {} "$ARDUINO_LIB_DIR/TFT_eSPI/User_Setups/" \; || true
+            fi
+          fi
+
+      - name: Detect Generic Dark Board Macro & Compile
         run: |
-          USER_FLAGS="${{ github.event.inputs.extra_cpp_flags }}"
-          EXTRA_FLAGS="-DNO_DISPLAY=1 -DNO_LED=1 -DNO_RGB_LED=1 ${USER_FLAGS}"
+          echo "=== Inspecting pin_config.h & settings.h ==="
+          if [ -f "./blue_keyboard/pin_config.h" ]; then
+            cat ./blue_keyboard/pin_config.h
+          fi
+
+          BOARD_FLAG="${{ github.event.inputs.board_macro }}"
+
+          if [ -z "$BOARD_FLAG" ] && [ -f "./blue_keyboard/pin_config.h" ]; then
+            # 从 pin_config.h 自动提取 DARK 或 GENERIC 对应的 BLUKEY_BOARD_* 宏名
+            DETECTED=$(grep -Eo 'BLUKEY_BOARD_[A-Z0-9_]*(DARK|GENERIC|HEADLESS|NODISP)[A-Z0-9_]*' ./blue_keyboard/pin_config.h | head -n 1 || true)
+            if [ -z "$DETECTED" ]; then
+              # 次选：查找紧邻 NO_DISPLAY 1 与 NO_LED 1 的板型编号宏
+              DETECTED=$(grep -Eo 'BLUKEY_BOARD_[A-Z0-9_]+' ./blue_keyboard/pin_config.h | grep -Ei 'DARK|GENERIC|DEVKIT|ZERO' | head -n 1 || true)
+            fi
+            if [ -n "$DETECTED" ]; then
+              echo "Auto-detected board macro from pin_config.h: $DETECTED"
+              BOARD_FLAG="-DBLUKEY_BOARD=${DETECTED}"
+            else
+              echo "No DARK/GENERIC macro found in pin_config.h, falling back to safe FastLED + NO_DISPLAY..."
+              BOARD_FLAG="-DNO_DISPLAY=1"
+            fi
+          fi
+
+          # 关键修复：绝对不要在命令行传 -DNO_LED=1，否则 blue_keyboard.ino 第 26 行会跳过 <FastLED.h> 导致 CRGB 未定义！
+          # 若 pin_config.h 内部定义了 NO_LED=1，通过 -include FastLED.h 确保 CRGB 类型始终存在。
+          FINAL_FLAGS="${BOARD_FLAG} -include FastLED.h"
+          echo "Using compiler flags: ${FINAL_FLAGS}"
+
           mkdir -p dist
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PartitionScheme=huge_app" \
-            --libraries ./lib \
-            --build-property "compiler.cpp.extra_flags=${EXTRA_FLAGS}" \
-            --build-property "compiler.c.extra_flags=${EXTRA_FLAGS}" \
+            --build-property "compiler.cpp.extra_flags=${FINAL_FLAGS}" \
             --export-binaries \
             --output-dir ./dist \
             ./blue_keyboard
+
+          echo "=== Generated binaries ==="
+          ls -lh ./dist
           MERGED_BIN=$(find ./dist -name "*.merged.bin" | head -n 1)
           if [ -n "$MERGED_BIN" ]; then
+            cp "$MERGED_BIN" ./bluekb_firmware_v2.1.0_esp32s3_generic_dark_unicode.bin
             cp "$MERGED_BIN" ./esp32s3_unicode_hid_merged_0x0.bin
+          else
+            echo "ERROR: *.merged.bin was not generated!"
+            exit 1
           fi
 
       - name: Upload Merged Firmware (.bin)
@@ -50,5 +102,6 @@ jobs:
         with:
           name: esp32s3-unicode-hid-firmware
           path: |
+            bluekb_firmware_v2.1.0_esp32s3_generic_dark_unicode.bin
             esp32s3_unicode_hid_merged_0x0.bin
             dist/*.bin
