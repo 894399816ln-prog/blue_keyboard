@@ -43,12 +43,10 @@
 #include "settings.h"
 #include "RawKeyboard.h"
 #include "unicode_hid_ext.h"
-#include "layout_kb_profiles.h"   // for KeyboardLayout, layoutName, m_nKeyboardLayout
+#include "layout_kb_profiles.h"   // for KeyboardLayout, layoutName, m_nKeyboardLayout, sendUnicodeAware
 
 extern RawKeyboard Keyboard;
 extern bool g_rawFastMode;   // defined in blue_keyboard.ino
-
-// TX and UI hooks implemented in blue_keyboard.ino / mtls.cpp
 
 // Raw BLE TX (chunks to MTU-3 internally)
 extern bool sendTX(const uint8_t* data, size_t len);
@@ -85,7 +83,7 @@ static bool hmac_sha256(const uint8_t* key, size_t keyLen,
 	return( true );
 }
 
-// Small binary helpers - no longer relevant?
+// Small binary helpers
 static inline uint16_t rd16le(const uint8_t* p){ return( (uint16_t)p[0] | ((uint16_t)p[1]<<8) ); }
 static inline void wr16le(uint8_t* p, uint16_t v){ p[0]=(uint8_t)(v&0xFF); p[1]=(uint8_t)(v>>8); }
 
@@ -106,19 +104,13 @@ static inline void md5_of( const uint8_t* buf, size_t n, uint8_t out16[16] )
 
 ////////////////////////////////////////////////////////////////////
 // sendFrame(op,payload,n)
-// Builds [OP][LENle][PAYLOAD] and sends:
-//   - MTLS active: wraps as B3
-//   - else: RAW over BLE
 ////////////////////////////////////////////////////////////////////
 static bool sendFrame( uint8_t op, const uint8_t* payload, uint16_t n )
 {
-	// Frame header: OP + length (LE)
 	uint8_t hdr[3] = { op, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8) };
 
-	// If MTLS is active, wrap header+payload inside a B3 record
 	if( mtls_isActive() )
 	{
-		// MTLS: still send as one plaintext blob inside the encrypted record
 		std::vector<uint8_t> blob;
 		blob.reserve(3 + n);
 		blob.insert(blob.end(), hdr, hdr + 3);
@@ -130,8 +122,6 @@ static bool sendFrame( uint8_t op, const uint8_t* payload, uint16_t n )
 	
 	} else
 	{
-		// RAW: **send header+payload in ONE notify**
-		// sendTX() already chunks to (ATT_MTU-3) if needed, so just pass one buffer.
 		std::vector<uint8_t> one;
 		one.reserve(3 + n);
 		one.insert(one.end(), hdr, hdr + 3);
@@ -143,14 +133,13 @@ static bool sendFrame( uint8_t op, const uint8_t* payload, uint16_t n )
 	}
 }
 
-// Convenience wrapper for sending C-strings via sendTX(...)
 static inline bool sendTX( const char* s ) 
 {
 	return( sendTX(reinterpret_cast<const uint8_t*>(s), ::strlen(s)) );
 }
 
 ////////////////////////////////////////////////////////////////////
-// SET_LAYOUT (C0): accepts "UK_WINLIN" or "LAYOUT_UK_WINLIN", updates + persists.
+// SET_LAYOUT (C0)
 ////////////////////////////////////////////////////////////////////
 static inline bool setLayoutByName(const String& raw) 
 {
@@ -191,16 +180,9 @@ static inline bool setLayoutByName(const String& raw)
 
 ////////////////////////////////////////////////////////////////////
 // handle_appkey_ops(op,p,n)
-//
-// A0: issue KDF params + random challenge (reply A2)
-// A3: verify proof (HMAC over "APPKEY"||chal) and return wrapped AppKey
-//
-// Runs pre-MTLS. Returns true if consumed.
 ////////////////////////////////////////////////////////////////////
 static bool handle_appkey_ops(uint8_t op, const uint8_t* p, uint16_t n)
 {
-    // Rate-limit APPKEY onboarding attempts: after too many failed proofs
-    // in this boot, block further GET_APPKEY / APPKEY_PROOF handling.
     if( (op == 0xA0 || op == 0xA3) && g_appkey_fail_count >= APPKEY_FAIL_LIMIT ) 
     {
         const char* msg = "GET_APPKEY blocked";
@@ -208,12 +190,8 @@ static bool handle_appkey_ops(uint8_t op, const uint8_t* p, uint16_t n)
         return( true );
     }	
 	
-	// :: GET_APPKEY (0xA0) — request KDF params + challenge
 	if( op == 0xA0 ) 
 	{ 
-		// Strict single-app / single-device mode:
-		// If the AppKey was already provisioned AND both multi flags are disabled,
-		// reject further provisioning attempts and require factory reset.
 		bool allowMultiApp = getAllowMultiAppProvisioning();
 		bool allowMultiDev = getAllowMultiDevicePairing();
 
@@ -244,16 +222,13 @@ static bool handle_appkey_ops(uint8_t op, const uint8_t* p, uint16_t n)
 		memcpy(pay + 20, g_appkey_chal, 16);
 
 		DPRINT("[APPKEY] chal issued: iters=%u\n", (unsigned)iters);
-		sendFrame( 0xA2, pay, sizeof(pay) ); // APPKEY_CHALLENGE
+		sendFrame( 0xA2, pay, sizeof(pay) );
 		
 		return( true );
 	}
 
-	// :: APPKEY_PROOF (0xA3) — client proves knowledge of setup password
-	//      payload = MAC32 = HMAC(verif32, "APPKEY"||chal16)
 	if( op == 0xA3 )
 	{
-		 // Basic sanity: must have outstanding challenge and correct size
 		if( !g_appkey_chal_pending || n != 32 ) 
 		{
 			const char* msg = "no pending chal or bad mac size";
@@ -272,7 +247,6 @@ static bool handle_appkey_ops(uint8_t op, const uint8_t* p, uint16_t n)
 			return( true );
 		}
 
-		// Build message once (no duplicate declarations)
 		uint8_t msgbuf[6 + 16];
 		memcpy(msgbuf, "APPKEY", 6);
 		memcpy(msgbuf + 6, g_appkey_chal, 16);
@@ -296,15 +270,11 @@ static bool handle_appkey_ops(uint8_t op, const uint8_t* p, uint16_t n)
 			return( true );
 		}
 
-		// OK - send wrapped appkey (opaque to passive sniffers)
 		DPRINTLN("[APPKEY] proof OK - returning wrapped APPKEY");
 		
-		// verif32 and g_appkey_chal are in scope
 		bool okWrap = sendWrappedAppKey(verif32, g_appkey_chal);
-		// zero challenge and pending flag regardless
 		memset(g_appkey_chal, 0, sizeof(g_appkey_chal));
 		g_appkey_chal_pending = false;
-		// reset failure counter on success
 		g_appkey_fail_count = 0;  
 		
 		if( !okWrap ) 
@@ -316,29 +286,17 @@ static bool handle_appkey_ops(uint8_t op, const uint8_t* p, uint16_t n)
 		return( true );	  
 	}
 
-	// Not an APPKEY opcode
 	return( false ); 
 }
 
 ////////////////////////////////////////////////////////////////////
 // handle_mtls_ops(op,p,n)
-//
-// Requires mtls_isActive().
-// C0: set layout
-// C1: get info (reply C2)
-// C4: clear AppKey/setup (factory-unlock)
-// D0: type UTF-8 string (reply D1 = status + MD5(payload))
-// C8: toggle raw fast mode
-// E0: raw key tap (only when raw fast mode enabled; no ACK)
-//
 ////////////////////////////////////////////////////////////////////
 static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
 {
 	// :: SET_LAYOUT (0xC0)
 	if( op == 0xC0 ) 
 	{ 
-        // Payload is an ASCII name, not necessarily NUL-terminated.
-		// We copy into a temporary buffer and trim, then delegate to setLayoutByName().
 		std::unique_ptr<char[]> tmp(new char[n+1]);
 		memcpy(tmp.get(), p, n); tmp[n] = 0;
 
@@ -350,9 +308,7 @@ static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
 		
 		if( ok ) 
 		{
-			// ACK_OK
 			sendFrame(0x00, nullptr, 0);
-			
 		} else 
 		{
 			const char* e = "bad layout";
@@ -362,21 +318,14 @@ static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
 	}
 
 	// :: GET_INFO (0xC1)
-	// Replies with 0xC2 = INFO_VALUE containing a short ASCII summary:
-	// "LAYOUT=<SHORT>; PROTO=<PROTO_VER>; FW=<FW_VER>"
 	if( op == 0xC1 )
 	{ 
-		// Build "LAYOUT=UK_WINLIN; PROTO=1.2; FW=1.1.1" as ASCII payload
 		String s = "LAYOUT=";
-
-        // layoutName(...) returns strings like "LAYOUT_UK_WINLIN";
-        // strip the "LAYOUT_" prefix if present.}
 		const char* full = layoutName(m_nKeyboardLayout); 
 		const char* shortName = (strncmp(full, "LAYOUT_", 7)==0) ? (full+7) : full;
 		s += shortName;
 		s += "; PROTO=" PROTO_VER "; FW=" FW_VER;
 
-		// Send inside MTLS using standard frame: [0xC2][LEN][BYTES]
 		sendFrame(0xC2, reinterpret_cast<const uint8_t*>(s.c_str()), (uint16_t)s.length());
 		return( true );
 	}
@@ -386,42 +335,35 @@ static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
 	{ 
 		DPRINTLN("[RESET] clear appkey+setup");
 		clearAppKeyAndFlag();
-		sendFrame(0x00, nullptr, 0); // ACK_OK
+		sendFrame(0x00, nullptr, 0);
 		return( true );
 	}
 	
     // :: SEND_STRING (0xD0)
-    // Types arbitrary UTF-8 text received from the app.
 	if( op == 0xD0 ) 
 	{ 
-		// Make a NUL-terminated copy for bluekb_type_utf8_with_unicode(...)
 		std::unique_ptr<char[]> tmp(new char[n+1]);
 		memcpy(tmp.get(), p, n); tmp[n]=0;
 
-		// 非 ASCII（如中文）走 Unicode 注入，其余走原键盘布局输出
+		// 中文/非 ASCII 走 Unicode 小键盘注入；英文/ASCII 继续调用原版 sendUnicodeAware 走多国键盘布局表
 		bluekb_type_utf8_with_unicode(Keyboard, tmp.get(), [](const char* ascii_part) {
-			Keyboard.print(ascii_part);
+			sendUnicodeAware(Keyboard, ascii_part);
 		});
 
-		// UI feedback - string was typed
 		onStringTyped( n );
 
-		 // Compute MD5 over the exact payload bytes, no trimming.
 		uint8_t md5[16]; 
 		md5_of(p, n, md5);
 
 		uint8_t out[1+16]; 
-		out[0]=0; 							// status = 0 (OK)
+		out[0]=0;
 		memcpy(out+1, md5, 16);
-		sendFrame(0xD1, out, sizeof(out)); // SEND_RESULT
+		sendFrame(0xD1, out, sizeof(out));
 		
 		return( true );
 	}
 
     // :: SET_RAW_FAST_MODE (0xC8)
-    // payload: [mode1]
-    //   mode1 = 0x00 - disable raw fast mode
-    //   mode1 = 0x01 - enable raw fast mode
     if( op == 0xC8 )
     {
         if( n != 1 )
@@ -436,23 +378,15 @@ static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
 
         DPRINT("[RAW] fast_mode=%d\n", g_rawFastMode ? 1 : 0);
 
-        // ACK_OK, no extra payload
         sendFrame(0x00, nullptr, 0);
         return( true );
     }
 
 	// :: RAW_KEY_TAP (0xE0)
-	// Fast-path: send a single HID usage (mods + usage), no MD5, no ACK.
-	// Only honored when g_rawFastMode == true.
-	// Payload:
-	//    [mods1][usage1]            (len = 2)
-	// or [mods1][usage1][repeat1]   (len = 3)
 	if( op == 0xE0 )
 	{
-		// we only accept this if raw mode is enabled
 		if( !g_rawFastMode )
 		{
-			// Raw mode not enabled - treat as error but still consume.
 			const char* e = "raw off";
 			sendFrame(0xFF, (const uint8_t*)e, (uint16_t)strlen(e));
 			return true;
@@ -469,49 +403,30 @@ static bool handle_mtls_ops( uint8_t op, const uint8_t* p, uint16_t n )
 		uint8_t usage  = p[1];
 		uint8_t repeat = (n >= 3 && p[2] != 0) ? p[2] : 1;
 
-		// by layout type:
-		//  - If a TV layout is selected (layout id >= BK_TV_LAYOUT_BASE), remap the
-		//    standard consumer usage bytes to the TV's expected mapping.
-		//  - Some TV mappings may require sending a *keyboard* usage (e.g. Samsung
-		//    volume uses F8/F9/F10), which is supported via TvMediaRemap.
 		if( mods == 0x00 && isTvLayout(m_nKeyboardLayout) && RawKeyboard::isConsumerUsage(usage) )
 		{
 			TvMediaRemap r = remapConsumerForTv(m_nKeyboardLayout, usage);
 			for( uint8_t i = 0; i < repeat; ++i )
 			{
-				// If asKeyboard=true, r.usage is a keyboard HID usage (F8/F9/F10...).
-				// If asKeyboard=false, r.usage is a consumer low byte (0xCD/0xB7/0xE9...).
 				Keyboard.sendRaw(0x00, r.usage);
 			}
 		}
 		else
 		{
-			// Normal raw keyboard usage path (also handles consumer usages automatically when mods==0)
 			for( uint8_t i = 0; i < repeat; ++i )
 			{
 				Keyboard.sendRaw(mods, usage);
 			}
 		}
 
-		// NOTE: no ACK (no sendFrame back), no MD5, no UI update.
-		// Pure fire-and-forget for maximum throughput.
 		return true;
 	}
 	
-	// Not a known MTLS-protected opcode
 	return( false );
 }
 
 ////////////////////////////////////////////////////////////////////
 // dispatch_binary_frame(buf,len)
-//
-// Consumes one framed message: [OP][LENle][PAYLOAD].
-//
-// - B1/B3: hand to mtls.cpp; if B3 decrypts an inner frame, re-dispatch it.
-// - Pre-MTLS: only APPKEY ops (A0/A2/A3).
-// - Post-MTLS: handle app ops (C*/D*/E*).
-//
-// Returns true if handled (including errors).
 ////////////////////////////////////////////////////////////////////
 static bool dispatch_binary_frame( const uint8_t* buf, size_t len )
 {
@@ -523,7 +438,6 @@ static bool dispatch_binary_frame( const uint8_t* buf, size_t len )
 	const uint8_t* p = buf + 3;
 	DPRINT("[RX][%s] op=0x%02X len=%u\n", mtls_isActive() ? "MTLS":"RAW", op, (unsigned)L);
 
-	// 1) Pre-handle MTLS frames B1 (KEYX) and B3 (ENC)
 	if( op == 0xB1 || op == 0xB3 ) 
 	{
 		DPRINT("[DISPATCH] entering B* pre-handler: op=0x%02X len=%u\n", (unsigned)op, (unsigned)L);
@@ -531,35 +445,24 @@ static bool dispatch_binary_frame( const uint8_t* buf, size_t len )
 		if( mtls_tryConsumeOrDecryptFromBinary(op, p, L, inner) ) 
 		{
 			DPRINT("[DISPATCH] B* handler returned TRUE (consumed=%s)\n", inner.empty()?"yes":"no");
-			
-			 // B1: handshake-only, no inner frame
 			if( inner.empty() ) return true;
-			
-			// B3: inner now holds decrypted app frame [OP|LEN|PAYLOAD]
 			return( dispatch_binary_frame(inner.data(), inner.size()) );
 		}
-		// If mtls_* did not consume, fall through and treat it as a normal op
 		DPRINTLN("[DISPATCH] B* handler returned FALSE — falling through");
 	}
 
-	// 2) APPKEY onboarding is allowed only pre-MTLS
 	if( !mtls_isActive() ) 
 	{
 		if( handle_appkey_ops(op, p, L) ) return( true );
 		
-		// Anything else before MTLS is considered an error
 		const char* e = "need MTLS";
 		sendFrame( 0xFF, (const uint8_t*)e, (uint16_t)strlen(e) );
 		
 		return( true );
 	}
 
-	// 3) MTLS-protected application ops (layout, info, reset, typing)
-	// Note: we process commands even if the were not encapsulated in B3, 
-	// for max security all highly sensitive data needs to be encapsulated in B3
 	if( handle_mtls_ops(op, p, L) ) return( true );
 
-	// Unknown op at this point
 	const char* e = "bad op";
 	sendFrame( 0xFF, (const uint8_t*)e, (uint16_t)strlen(e) );
 	
