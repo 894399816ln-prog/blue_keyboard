@@ -15,7 +15,7 @@ extern USBHIDConsumerControl MediaControl;
 class RawKeyboard : public USBHIDKeyboard 
 {
 public:
-	static constexpr uint8_t HID_KEY_NUM_LOCK = 0x53;
+	static constexpr uint8_t kHidUsageNumLock = 0x53;
 
 	// 监听 Windows 下发的键盘指示灯状态 (bit0: NumLock, bit1: CapsLock, bit2: ScrollLock)
 	void _onOutput(uint8_t report_id, const uint8_t* buffer, uint16_t len) override
@@ -39,7 +39,7 @@ public:
 		// 若主机尚未主动同步过 LED 状态，每上电仅探测一次
 		if (!m_ledStateKnown && !m_numLockProbed) {
 			m_numLockProbed = true;
-			sendRaw(0x00, HID_KEY_NUM_LOCK);
+			sendRaw(0x00, kHidUsageNumLock);
 			toggled = true;
 			for (int i = 0; i < 24 && !m_ledStateKnown; ++i) {
 				delay(5);
@@ -48,7 +48,7 @@ public:
 
 		// 若确认当前 NumLock 为关闭状态，点按一次将其开启并等待主机反馈
 		if (m_ledStateKnown && !isNumLockOn()) {
-			sendRaw(0x00, HID_KEY_NUM_LOCK);
+			sendRaw(0x00, kHidUsageNumLock);
 			toggled = true;
 			for (int i = 0; i < 24 && !isNumLockOn(); ++i) {
 				delay(5);
