@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       extra_cpp_flags:
-        description: '可选额外 -D 编译宏（如无屏幕/无灯报错可填 -DNO_DISPLAY=1 -DNO_LED=1 -DNO_RGB_LED=1）'
+        description: '可选额外 -D 编译宏（默认已包含 generic_dark 无屏/无灯宏）'
         required: false
-        default: ''
+        default: '-DNO_DISPLAY=1 -DNO_LED=1 -DNO_RGB_LED=1'
 
 jobs:
   build:
@@ -25,16 +25,18 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.1
-          arduino-cli lib install FastLED NimBLE-Arduino Adafruit_SPIFlash || true
+          arduino-cli lib install FastLED NimBLE-Arduino Adafruit_SPIFlash TFT_eSPI || true
 
-      - name: Compile blue_keyboard.ino (ESP32-S3)
+      - name: Compile blue_keyboard.ino (ESP32-S3 Generic Dark)
         run: |
-          EXTRA_FLAGS="${{ github.event.inputs.extra_cpp_flags }}"
+          USER_FLAGS="${{ github.event.inputs.extra_cpp_flags }}"
+          EXTRA_FLAGS="-DNO_DISPLAY=1 -DNO_LED=1 -DNO_RGB_LED=1 ${USER_FLAGS}"
           mkdir -p dist
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PartitionScheme=huge_app" \
             --libraries ./lib \
             --build-property "compiler.cpp.extra_flags=${EXTRA_FLAGS}" \
+            --build-property "compiler.c.extra_flags=${EXTRA_FLAGS}" \
             --export-binaries \
             --output-dir ./dist \
             ./blue_keyboard
