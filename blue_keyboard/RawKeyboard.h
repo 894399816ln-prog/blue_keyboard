@@ -5,6 +5,8 @@
 #include "USBHIDKeyboard.h"
 #include "USBHIDConsumerControl.h"
 #include "USB.h"
+#include <stdint.h>
+#include <string.h>
 
 extern USBHIDConsumerControl MediaControl;
 
@@ -40,6 +42,15 @@ public:
 	inline void shiftUsage(uint8_t usage)          { sendRaw(0x02, usage); } // Left Shift
 	inline void altGrUsage(uint8_t usage)          { sendRaw(0x40, usage); } // Right Alt
 	inline void chord(uint8_t mods, uint8_t usage) { sendRaw(mods, usage);   }
+
+	// 发送单个原始 HID 报告（供 UTF-8 / Unicode 注入复用，避免重复包含头文件）
+	inline void sendKeyReportRaw(uint8_t modifiers, uint8_t key0)
+	{
+		KeyReport rpt = {};
+		rpt.modifiers = modifiers;
+		rpt.keys[0]   = key0;
+		this->sendReport(&rpt);
+	}
 
 	// --- NEW: classify media usage IDs coming from Android fast-keys ---
 	static inline bool isConsumerUsage(uint8_t usage)
@@ -82,4 +93,3 @@ private:
 	}
 
 };
-
