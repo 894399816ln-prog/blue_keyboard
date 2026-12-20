@@ -3,11 +3,6 @@ name: Build ESP32-S3 Unicode HID Firmware
 on:
   push:
   workflow_dispatch:
-    inputs:
-      board_macro:
-        description: '可选：手动指定板型宏（留空则自动从 pin_config.h 识别 generic_dark 宏）'
-        required: false
-        default: ''
 
 jobs:
   build:
@@ -26,67 +21,65 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.1
 
-          # 安装官方依赖库
+          # 安装基础依赖库
           arduino-cli lib install "FastLED" "NimBLE-Arduino" "Adafruit SPIFlash" "TFT_eSPI" || true
 
-          # 如果仓库 ./lib 目录下自带定制库（如定制 TFT_eSPI User_Setups 或 QRCode），同步覆盖到 Arduino 库目录
+          # 按 DEVELOPMENT_HOWTO.md 要求安装 QRCode 并重命名为 my_qrcode.c / my_qrcode.h
           ARDUINO_LIB_DIR="$HOME/Arduino/libraries"
           mkdir -p "$ARDUINO_LIB_DIR"
+          rm -rf "$ARDUINO_LIB_DIR/QRCode"
+          git clone --depth 1 https://github.com/ricmoo/QRCode.git "$ARDUINO_LIB_DIR/QRCode"
+          mv "$ARDUINO_LIB_DIR/QRCode/src/qrcode.h" "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.h"
+          mv "$ARDUINO_LIB_DIR/QRCode/src/qrcode.c" "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.c"
+          sed -i 's/"qrcode\.h"/"my_qrcode.h"/g' "$ARDUINO_LIB_DIR/QRCode/src/my_qrcode.c"
+
+          # 同步仓库 ./lib 目录下的定制文件（若存在）
           if [ -d "./lib" ]; then
-            echo "=== Found ./lib directory contents ==="
-            ls -la ./lib
             for item in ./lib/*; do
               if [ -d "$item" ]; then
-                libname=$(basename "$item")
                 cp -rf "$item" "$ARDUINO_LIB_DIR/"
-                echo "Copied bundled library: $libname"
               fi
             done
-            # 按 DEVELOPMENT_HOWTO.md 同步定制 TFT_eSPI 配置头文件（若存在）
             if [ -d "$ARDUINO_LIB_DIR/TFT_eSPI/User_Setups" ]; then
               find ./lib -maxdepth 2 -name "Setup*.h" -exec cp -f {} "$ARDUINO_LIB_DIR/TFT_eSPI/User_Setups/" \; || true
             fi
           fi
 
-      - name: Detect Generic Dark Board Macro & Compile
+      - name: Configure settings.h for Generic Dark & Compile
         run: |
-          echo "=== Inspecting pin_config.h & settings.h ==="
-          if [ -f "./blue_keyboard/pin_config.h" ]; then
-            cat ./blue_keyboard/pin_config.h
-          fi
+          python3 - << 'EOF'
+          import pathlib, re
 
-          BOARD_FLAG="${{ github.event.inputs.board_macro }}"
+          p = pathlib.Path("blue_keyboard/settings.h")
+          text = p.read_text(encoding="utf-8")
+          print("=== Original settings.h ===")
+          print(text)
 
-          if [ -z "$BOARD_FLAG" ] && [ -f "./blue_keyboard/pin_config.h" ]; then
-            # 从 pin_config.h 自动提取 DARK 或 GENERIC 对应的 BLUKEY_BOARD_* 宏名
-            DETECTED=$(grep -Eo 'BLUKEY_BOARD_[A-Z0-9_]*(DARK|GENERIC|HEADLESS|NODISP)[A-Z0-9_]*' ./blue_keyboard/pin_config.h | head -n 1 || true)
-            if [ -z "$DETECTED" ]; then
-              # 次选：查找紧邻 NO_DISPLAY 1 与 NO_LED 1 的板型编号宏
-              DETECTED=$(grep -Eo 'BLUKEY_BOARD_[A-Z0-9_]+' ./blue_keyboard/pin_config.h | grep -Ei 'DARK|GENERIC|DEVKIT|ZERO' | head -n 1 || true)
-            fi
-            if [ -n "$DETECTED" ]; then
-              echo "Auto-detected board macro from pin_config.h: $DETECTED"
-              BOARD_FLAG="-DBLUKEY_BOARD=${DETECTED}"
-            else
-              echo "No DARK/GENERIC macro found in pin_config.h, falling back to safe FastLED + NO_DISPLAY..."
-              BOARD_FLAG="-DNO_DISPLAY=1"
-            fi
-          fi
+          board_defs = re.findall(r'^\s*#\s*define\s+(BLUKEY_BOARD_[A-Z0-9_]+)\b', text, flags=re.M)
+          dark_macro = next((b for b in board_defs if "DARK" in b or "GENERIC" in b), None)
+          if dark_macro:
+              print(f"Switching BLUKEY_BOARD to {dark_macro}")
+              text = re.sub(
+                  r'^(\s*#\s*define\s+BLUKEY_BOARD\s+)BLUKEY_BOARD_[A-Z0-9_]+',
+                  rf'\g<1>{dark_macro}',
+                  text,
+                  flags=re.M
+              )
 
-          # 关键修复：绝对不要在命令行传 -DNO_LED=1，否则 blue_keyboard.ino 第 26 行会跳过 <FastLED.h> 导致 CRGB 未定义！
-          # 若 pin_config.h 内部定义了 NO_LED=1，通过 -include FastLED.h 确保 CRGB 类型始终存在。
-          FINAL_FLAGS="${BOARD_FLAG} -include FastLED.h"
-          echo "Using compiler flags: ${FINAL_FLAGS}"
+          text = re.sub(r'^(\s*#\s*define\s+NO_DISPLAY\s+)0\b', r'\g<1>1', text, flags=re.M)
+          text = re.sub(r'^(\s*#\s*define\s+NO_LED\s+)0\b', r'\g<1>1', text, flags=re.M)
+          text += "\n#undef NO_DISPLAY\n#define NO_DISPLAY 1\n#undef NO_LED\n#define NO_LED 1\n"
+          p.write_text(text, encoding="utf-8")
+          EOF
 
           mkdir -p dist
           arduino-cli compile \
             --fqbn "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PartitionScheme=huge_app" \
-            --build-property "compiler.cpp.extra_flags=${FINAL_FLAGS}" \
+            --build-property "compiler.cpp.extra_flags=-include FastLED.h" \
             --export-binaries \
             --output-dir ./dist \
             ./blue_keyboard
 
-          echo "=== Generated binaries ==="
           ls -lh ./dist
           MERGED_BIN=$(find ./dist -name "*.merged.bin" | head -n 1)
           if [ -n "$MERGED_BIN" ]; then
