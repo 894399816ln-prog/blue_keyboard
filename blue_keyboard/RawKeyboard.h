@@ -2,6 +2,7 @@
 // helper to send raw HID usages + modifiers
 ////////////////////////////////////////////////////////////////////
 #pragma once
+#include <Arduino.h>
 #include "USBHIDKeyboard.h"
 #include "USBHIDConsumerControl.h"
 #include "USB.h"
@@ -14,21 +15,63 @@ extern USBHIDConsumerControl MediaControl;
 class RawKeyboard : public USBHIDKeyboard 
 {
 public:
+	static constexpr uint8_t HID_KEY_NUM_LOCK = 0x53;
+
+	// 监听 Windows 下发的键盘指示灯状态 (bit0: NumLock, bit1: CapsLock, bit2: ScrollLock)
+	void _onOutput(uint8_t report_id, const uint8_t* buffer, uint16_t len) override
+	{
+		if (buffer != nullptr && len >= 1) {
+			m_ledMask = buffer[0];
+			m_ledStateKnown = true;
+		}
+		USBHIDKeyboard::_onOutput(report_id, buffer, len);
+	}
+
+	inline bool isNumLockOn() const     { return (m_ledMask & 0x01u) != 0; }
+	inline bool isCapsLockOn() const    { return (m_ledMask & 0x02u) != 0; }
+	inline bool isLedStateKnown() const { return m_ledStateKnown; }
+
+	// 发送 Alt+小键盘序列前确保电脑端 NumLock 处于开启状态
+	void ensureNumLockOn()
+	{
+		bool toggled = false;
+
+		// 若主机尚未主动同步过 LED 状态，每上电仅探测一次
+		if (!m_ledStateKnown && !m_numLockProbed) {
+			m_numLockProbed = true;
+			sendRaw(0x00, HID_KEY_NUM_LOCK);
+			toggled = true;
+			for (int i = 0; i < 24 && !m_ledStateKnown; ++i) {
+				delay(5);
+			}
+		}
+
+		// 若确认当前 NumLock 为关闭状态，点按一次将其开启并等待主机反馈
+		if (m_ledStateKnown && !isNumLockOn()) {
+			sendRaw(0x00, HID_KEY_NUM_LOCK);
+			toggled = true;
+			for (int i = 0; i < 24 && !isNumLockOn(); ++i) {
+				delay(5);
+			}
+		}
+
+		if (toggled) {
+			delay(20);
+		}
+	}
+
 	// mods bitmask: bit0 LCtrl, bit1 LShift, bit2 LAlt, bit3 LGUI,
 	//               bit4 RCtrl, bit5 RShift, bit6 RAlt (AltGr), bit7 RGUI
 	void sendRaw(uint8_t mods, uint8_t usage) 
 	{
-		// -check if this usage should be sent as Consumer Control
-		// We only treat it as media if there are *no* modifiers.
 		if (mods == 0 && isConsumerUsage(usage)) {
 			sendConsumerUsage(usage);
 			return;
 		}
 
-		// Default: behave as a normal keyboard key
 		KeyReport rpt = {};           // press
 		rpt.modifiers = mods;
-		rpt.keys[0]   = usage;        // one usage
+		rpt.keys[0]   = usage;
 		this->sendReport(&rpt);
 		delay(2);
 
@@ -43,7 +86,6 @@ public:
 	inline void altGrUsage(uint8_t usage)          { sendRaw(0x40, usage); } // Right Alt
 	inline void chord(uint8_t mods, uint8_t usage) { sendRaw(mods, usage);   }
 
-	// 发送单个原始 HID 报告（供 UTF-8 / Unicode 注入复用，避免重复包含头文件）
 	inline void sendKeyReportRaw(uint8_t modifiers, uint8_t key0)
 	{
 		KeyReport rpt = {};
@@ -52,19 +94,8 @@ public:
 		this->sendReport(&rpt);
 	}
 
-	// --- NEW: classify media usage IDs coming from Android fast-keys ---
 	static inline bool isConsumerUsage(uint8_t usage)
 	{
-		// Standard HID Consumer Control usages we mapped in the apps
-		// Play/Pause: 0xCD
-		// Stop:       0xB7
-		// Next:       0xB5
-		// Prev:       0xB6
-		// FF:         0xB3
-		// Rew:        0xB4
-		// VolUp:      0xE9
-		// VolDown:    0xEA
-		// Mute:       0xE2
 		switch (usage) {
 			case 0xCD: // Play/Pause
 			case 0xB7: // Stop
@@ -82,14 +113,13 @@ public:
 	}
 	
 private:
-	// delegate to core's USBHIDConsumerControl device
+	volatile uint8_t m_ledMask = 0;
+	volatile bool    m_ledStateKnown = false;
+	bool             m_numLockProbed = false;
+
 	void sendConsumerUsage(uint8_t usage) const
 	{
-		// The ESP32 core's USBHIDConsumerControl uses 16-bit usages.
-		// App sends the low byte (0xCD, 0xB5, 0xE9, etc.),
-		// matches the constants defined in USBHIDConsumerControl.h
 		MediaControl.press(static_cast<uint16_t>(usage));
 		MediaControl.release();
 	}
-
 };
