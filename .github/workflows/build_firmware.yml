@@ -1,0 +1,34 @@
+name: Build ESP32-S3 Unicode HID Firmware
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.3.2
+    steps:
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory '*'
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build ESP32-S3 Firmware & Merge Binary
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py set-target esp32s3
+          idf.py build
+          cd build
+          esptool.py --chip esp32s3 merge_bin -o ../esp32s3_unicode_hid_merged_0x0.bin @flash_args
+
+      - name: Upload Merged Firmware (.bin)
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32s3-unicode-hid-firmware
+          path: |
+            esp32s3_unicode_hid_merged_0x0.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/esp32s3_unicode_hid_test.bin
