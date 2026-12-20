@@ -18,10 +18,15 @@ jobs:
       - name: Build ESP32-S3 Firmware & Merge Binary
         run: |
           . $IDF_PATH/export.sh
+          cd blue_keyboard
+          if [ ! -f CMakeLists.txt ]; then
+            echo "ERROR: blue_keyboard/CMakeLists.txt not found. This repo is an Arduino (.ino) project, not an ESP-IDF CMake project."
+            exit 1
+          fi
           idf.py set-target esp32s3
           idf.py build
           cd build
-          esptool.py --chip esp32s3 merge_bin -o ../esp32s3_unicode_hid_merged_0x0.bin @flash_args
+          esptool.py --chip esp32s3 merge_bin -o ../../esp32s3_unicode_hid_merged_0x0.bin @flash_args
 
       - name: Upload Merged Firmware (.bin)
         uses: actions/upload-artifact@v4
@@ -29,6 +34,6 @@ jobs:
           name: esp32s3-unicode-hid-firmware
           path: |
             esp32s3_unicode_hid_merged_0x0.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/esp32s3_unicode_hid_test.bin
+            blue_keyboard/build/bootloader/bootloader.bin
+            blue_keyboard/build/partition_table/partition-table.bin
+            blue_keyboard/build/*.bin
