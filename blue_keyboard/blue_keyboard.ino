@@ -55,6 +55,7 @@ extern "C"
 #include "layout_kb_profiles.h"
 #include "commands.h"
 #include "setup_portal.h"
+#include "mp_ble_service.h"   // 微信小程序专用 BLE Service（独立 Service，不改动 NUS/mTLS 链路）
 
 // defines
 #define MAX_RX_MESSAGE_LENGTH 4096
@@ -560,6 +561,7 @@ static int bleGapEvent( struct ble_gap_event *event, void * /*arg*/ )
 						
 						auto* adv = NimBLEDevice::getAdvertising();
 						adv->setScanFilter(false /*scan-any*/, true /*connect-whitelist-only*/);
+						mp_ble_relax_scan_filter(); // 小程序 Service 由应用层口令保护，允许未绑定手机连接
 						adv->stop();
 						adv->start();
 					}
@@ -593,6 +595,7 @@ static int bleGapEvent( struct ble_gap_event *event, void * /*arg*/ )
 				   
 			auto* adv = NimBLEDevice::getAdvertising();
 			adv->setScanFilter(false /*scan-any*/, getAllowPairing() ? false : true /*connect-whitelist-only*/);
+			mp_ble_relax_scan_filter();
 			adv->start();
 			break;
 		}
@@ -671,6 +674,8 @@ class ServerCallbacks : public NimBLEServerCallbacks
 	{
 		DPRINT("ServerCallbacks::onConnect connHandle addr\n");
 
+		mp_ble_service_on_connect(info.getConnHandle());
+
 		g_isSubscribed = false;
 		g_mtlsHelloSeeded = false;
 
@@ -696,8 +701,10 @@ class ServerCallbacks : public NimBLEServerCallbacks
 			//if (!d.sec_state.encrypted) 
 			if (!d.sec_state.bonded || !d.sec_state.encrypted)				
 			{
-				NimBLEDevice::startSecurity(info.getConnHandle());
-			}			
+				// 延迟发起配对：小程序连接会在窗口内订阅新 Service 从而跳过系统 PIN 弹窗；
+				// 老 BluKeyborg 客户端仍按原逻辑拿到加密链路（只晚 MP_BLE_SECURITY_DELAY_MS）。
+				mp_ble_defer_security(info.getConnHandle());
+			}
 			
 			const bool alreadyBonded = d.sec_state.bonded;
 			const bool pairingOpen   = getAllowPairing();
@@ -722,6 +729,8 @@ class ServerCallbacks : public NimBLEServerCallbacks
 	void onDisconnect(NimBLEServer* server, NimBLEConnInfo& info, int reason) override 
 	{
 		DPRINT("ServerCallbacks::onDisconnect reason=%d\n", reason);
+
+		mp_ble_service_on_disconnect(info.getConnHandle());
 
 		// reset all flags to false - todo: check if more need to reset
 		g_isSubscribed = false;	  
@@ -1094,6 +1103,10 @@ void setup()
 	NimBLEServer* pServer = NimBLEDevice::createServer();
 	pServer->setCallbacks(new ServerCallbacks()); 
 
+	// 小程序专用 Service：必须在 GATT host sync 之前 createService/start()，
+	// 否则 NimBLE 已 ble_gatts_start()，后加的服务不会出现（小程序报「未找到小程序 Service」）。
+	if( !mp_ble_service_init(pServer) ) DPRINTLN("[mp_ble] service init FAILED");
+
 	NimBLEService* pService = pServer->createService(SERVICE_UUID);
 
 	// TX = Notify to device connecting 
@@ -1190,6 +1203,9 @@ void setup()
 	// place strict policy here. only advertise if not paired already
 	applyAdvertisePolicyOnBoot();
 
+	// 保留现有广播数据，仅在需要时放宽「仅白名单可连接」，让未绑定的手机能用小程序 Service
+	mp_ble_apply_advertising();
+
 	pAdv->start();
 
 	//displayStatus("ADVERTISING", TFT_YELLOW, true);
@@ -1204,6 +1220,8 @@ void setup()
 ////////////////////////////////////////////////////////////////////
 void loop() 
 {
+	mp_ble_service_loop();   // 延迟配对判定 / 拼包超时
+
 	// check for factory reset
 	pollResetButtonLongPress();
 
