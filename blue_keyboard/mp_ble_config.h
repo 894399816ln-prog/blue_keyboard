@@ -22,7 +22,7 @@
 // 置 1 时把连接过滤放宽为 connect-any，安全性由上面的应用层口令/HMAC 承担。
 #define MP_BLE_RELAX_CONNECT_FILTER 1
 
-// MTU 来源：1=ble_gatt_mtu(conn)（NimBLE host C API，推荐）；2=NimBLEServer::getPeerMTU；3=NimBLEDevice::getMTU()
+// MTU 来源：1/2=ble_att_mtu(conn)（NimBLE 2.6.1 host C API，推荐）；3=NimBLEDevice::getMTU() 兜底
 #define MP_BLE_MTU_SOURCE 1
 
 #define MP_BLE_MAX_CONNS 3
