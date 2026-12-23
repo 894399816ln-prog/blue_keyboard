@@ -1,4 +1,4 @@
-// mp_ble_service.cpp —— 独立的小程序 BLE Service（NimBLE-Arduino 1.4+/2.x）
+// mp_ble_service.cpp —— 独立的小程序 BLE Service（已验证 NimBLE-Arduino 2.6.1 API）
 // 与原有 6E400001 NUS / Wi-Fi 配网 / NVS AppKey / mTLS 完全解耦：
 //   * 只 createService 一个新 Service；不调用 NimBLEServer::setCallbacks（由现有回调转发）
 //   * 不设置任何 *_AUTHEN / *_ENCRYPT，不发起 SM 配对 -> 无系统 PIN 弹窗
@@ -8,7 +8,8 @@
 //  * 现有广播数据完全保留，mp_ble_apply_advertising() 只放宽连接白名单
 //  * 现有 onConnect 的 startSecurity() 改成 mp_ble_defer_security()，小程序连接不发系统 PIN
 //  * 打字任务排到 loop() 执行，避免在 NimBLE onWrite 回调里做长时间 Unicode 注入
-//  * peer_mtu() 用 ble_gatt_mtu(conn)；若编译报未声明，把 MP_BLE_MTU_SOURCE 改成 2 或 3
+//  * peer_mtu() 用 NimBLE 2.6.1 的 ble_att_mtu(conn)（getPeerMTU() 的内部实现）
+//    若某版本报未声明，把 MP_BLE_MTU_SOURCE 改成 3（NimBLEDevice::getMTU() 兜底）
 #include "mp_ble_service.h"
 
 #if MP_BLE_ENABLE
@@ -25,8 +26,8 @@
 #include <cstdio>
 #include <mbedtls/md.h>
 #if defined(__has_include)
-#if __has_include(<host/ble_gatt.h>)
-#include <host/ble_gatt.h> // ble_gatt_mtu(conn_handle)：与固件使用 ble_gap_conn_find 的 host C API 同源
+#if __has_include(<host/ble_att.h>)
+#include <host/ble_att.h> // ble_att_mtu(conn_handle)：2.6.1 的 NimBLEServer::getPeerMTU() 就是它的包装
 #endif
 #endif
 
@@ -71,13 +72,10 @@ struct MpTextJob { uint16_t conn; std::vector<uint8_t> buf; };
 std::vector<MpTextJob> g_jobs;
 
 uint16_t peer_mtu(uint16_t conn) {
-#if MP_BLE_MTU_SOURCE == 1
-  uint16_t m = ble_gatt_mtu(conn); // 实际协商的 ATT MTU（iOS 可能为 23）
-#elif MP_BLE_MTU_SOURCE == 2
-  NimBLEServer* s = NimBLEDevice::getServer();
-  uint16_t m = s ? s->getPeerMTU(conn) : 23;
+#if MP_BLE_MTU_SOURCE == 3
+  uint16_t m = NimBLEDevice::getMTU(); // 全局 preferred MTU(185)，非实际协商值，仅作兜底
 #else
-  uint16_t m = NimBLEDevice::getMTU();
+  uint16_t m = ble_att_mtu(conn); // NimBLE host C API：该连接实际协商的 ATT MTU
 #endif
   return (m >= 23) ? m : 23;
 }
