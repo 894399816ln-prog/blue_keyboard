@@ -22,8 +22,9 @@
 #define MP_BLE_AUTH_REQUIRED 1
 // 轻量口令模式：固件 NVS 里 AppKey 无法直接在手机上以 hex 查看，联调/日常使用推荐用口令
 #define MP_BLE_AUTH_PASSCODE "bkmp-2026" // <=14 字节，改这里也要改小程序输入框
-// 置 1 则改用 NVS g_appKey[32] 的 HMAC-SHA256（小程序需输入 64 位十六进制 AppKey）
-#define MP_BLE_USE_NVS_APPKEY 0
+// 置 1 则改用每设备根密钥 dev_secret 的 HMAC-SHA256（小程序向云函数领短期票据）
+// dev_secret 由设备首次上电自生成并存 NVS，统一固件可刷任意多台，不需要产线预置
+#define MP_BLE_USE_NVS_APPKEY 1
 
 // 现有 ServerCallbacks::onConnect 会 startSecurity()，导致手机弹系统 PIN。
 // 改为延迟发起：若这段时间内小程序已订阅/写入本 Service，则完全跳过配对。
