@@ -15,13 +15,22 @@
 // 定义于 blue_keyboard.ino
 extern RawKeyboard Keyboard;
 extern uint8_t g_appKey[32];
+extern char    g_devId[11];
+extern uint8_t g_devSecret[32];
 
 extern "C" {
+
+bool mp_port_device_identity(uint8_t id[10], uint8_t secret[32]) {
+  if (!id || !secret || !g_devId[0]) return false;
+  memcpy(id, g_devId, 10); // 由 settings.h loadOrGenDeviceIdentity() 生成/加载
+  memcpy(secret, g_devSecret, 32);
+  return true;
+}
 
 bool mp_port_app_key(uint8_t* key, size_t* key_len) {
 #if MP_BLE_USE_NVS_APPKEY
   if (!key || !key_len) return false;
-  memcpy(key, g_appKey, 32); // initSettings() 已 loadOrGenAppKeyForMTLS()
+  memcpy(key, g_devSecret, 32); // 每设备唯一，云端持有同一份用于签票据
   *key_len = 32;
   return true;
 #else
