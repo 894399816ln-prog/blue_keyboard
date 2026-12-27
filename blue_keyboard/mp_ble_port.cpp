@@ -15,14 +15,14 @@
 // 定义于 blue_keyboard.ino
 extern RawKeyboard Keyboard;
 extern uint8_t g_appKey[32];
-extern char    g_devId[11];
+extern char    g_devId[18];
 extern uint8_t g_devSecret[32];
 
 extern "C" {
 
-bool mp_port_device_identity(uint8_t id[10], uint8_t secret[32]) {
+bool mp_port_device_identity(uint8_t id[17], uint8_t secret[32]) {
   if (!id || !secret || !g_devId[0]) return false;
-  memcpy(id, g_devId, 10); // 由 settings.h loadOrGenDeviceIdentity() 生成/加载
+  memcpy(id, g_devId, 17); // 由 settings.h loadOrGenDeviceIdentity() 生成/加载
   memcpy(secret, g_devSecret, 32);
   return true;
 }
