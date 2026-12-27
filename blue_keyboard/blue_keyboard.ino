@@ -151,6 +151,10 @@ static uint32_t g_pressStartMs   = 0;
 uint8_t g_appKey[32] = {0};
 bool    g_appKeySet  = false;
 
+// 每设备身份（settings.h 声明，loadOrGenDeviceIdentity() 填充）
+char    g_devId[11]     = {0};
+uint8_t g_devSecret[32] = {0};
+
 String g_BleName;  
 
 // Single-slot RX frame queue to keep heavy MTLS/command processing out of callbacks
