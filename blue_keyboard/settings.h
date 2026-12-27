@@ -65,7 +65,7 @@ extern uint8_t g_appKey[32];
 extern bool    g_appKeySet;
 
 // 每设备身份：统一固件刷任意多台，首次上电自生成并持久化，云端登记同一份
-extern char    g_devId[11];      // "NWXZSXXXX"，NUL 结尾
+extern char    g_devId[18];      // "NWXZS" + 12 位随机 hex = 17 字符，NUL 结尾
 extern uint8_t g_devSecret[32];  // 设备根密钥，绝不落盘到小程序；仅激活时上报云端一次
 
 // --- New NVS keys for initial web setup ---
@@ -107,7 +107,7 @@ static const char* const NVS_KEY_BLE_PASSKEY = "ble_pin";
 // app key generation/persistent storage
 static const char* const NVS_KEY_APPKEY     = "app_key32";   // 32 bytes
 static const char* const NVS_KEY_APPKEY_SET = "app_key_set"; // 0/1
-static const char* const NVS_KEY_DEV_ID     = "dev_id";      // string, "NWXZSXXXX"
+static const char* const NVS_KEY_DEV_ID     = "dev_id";      // string, "NWXZS" + 12 hex
 static const char* const NVS_KEY_DEV_SECRET = "dev_secret";  // 32 bytes
 
 ////////////////////////////////////////////////////////////////////
@@ -289,8 +289,8 @@ static inline void setSetupDone(bool v)
 
 ////////////////////////////////////////////////////////////////////
 // - loadBleName() / saveBleName() store a user-defined name in NVS.
-// - computeDefaultBleName() builds a short unique name from BLE MAC.
-// - initBleNameGlobal() picks NVS name or falls back to MAC-based default.
+// - computeDefaultBleName() builds the name from g_devId ("NWXZS" + 12 random hex).
+// - initBleNameGlobal() picks NVS name or falls back to the dev_id-based default.
 ////////////////////////////////////////////////////////////////////
 static inline String loadBleName() 
 {
@@ -327,19 +327,13 @@ static inline bool loadPwKdf(uint8_t* salt16_out, uint8_t* verif32_out, uint32_t
 }
 
 ////////////////////////////////////////////////////////////////////
-// Build a short, user-friendly default BLE name from the last 2 bytes of MAC.
+// 广播名与 dev_id 同源：g_devId = "NWXZS" + 12 位随机 hex（首台上电生成，存 NVS）。
+// 名称只作识别，不作身份凭据；量产不提供改名入口。
 ////////////////////////////////////////////////////////////////////
 static inline String computeDefaultBleName()
 {
-	uint8_t mac[6];
-	// Read BLE MAC directly from eFuse-derived address (no BLE stack needed)
-	esp_read_mac(mac, ESP_MAC_BT);
-
 	char buf[32];
-	// 量产固定品牌前缀 + MAC 后两字节，保证每台可区分；
-	// 小程序直连量产模式不提供改名入口（配网页已跳过），名称只作识别，不作身份凭据。
-	snprintf(buf, sizeof(buf), "NWXZS-%02X%02X", mac[4], mac[5]);
-	
+	snprintf(buf, sizeof(buf), "NWXZS-%s", g_devId[0] ? (g_devId + 5) : "000000000000");
 	return( String(buf) );
 }
 
@@ -347,12 +341,13 @@ static inline String computeDefaultBleName()
 static inline void initBleNameGlobal()
 {
 	g_BleName = loadBleName();
+	const String want = computeDefaultBleName();
 
-	// If name is empty or still default, generate a unique MAC-based name
-	if( g_BleName.length() < 3 || g_BleName == "BlueKeyboard" ) 
+	// 旧版 "NWXZS-XXXX"（4 hex）自动升级成 12 hex 版本，避免 NVS 里存着旧名不更新
+	if( g_BleName.length() < 3 || g_BleName == "BlueKeyboard" ||
+	    (g_BleName.startsWith("NWXZS-") && g_BleName != want) )
 	{
-		// fallback to auto-generated default
-		g_BleName = computeDefaultBleName();
+		g_BleName = want;
 		// Store the generated default so it stays stable across reboots
 		saveBleName( g_BleName );	
 	}
@@ -390,21 +385,21 @@ static inline void clearBlePasskey()
 // - Loads or generates MTLS AppKey.
 // Call once from setup().
 ////////////////////////////////////////////////////////////////////
-// 统一固件：每台首次上电用 BT MAC 派生公开 dev_id，用 esp_random() 生成 32B dev_secret，
-// 存进 NVS 后保持不变。云端在首次激活时登记同一份，之后用它签短期票据。
+// 统一固件：每台首次上电用 esp_random() 生成 6B -> "NWXZS" + 12 位 hex 公开 dev_id，
+// 以及 32B dev_secret；存进 NVS 后保持不变。云端在首次激活时登记同一份，之后用它签短期票据。
+// 不再从 BT MAC 派生：MAC 出厂固化且只有末尾 2 字节可用（65536 种），量产会碰撞。
 static void loadOrGenDeviceIdentity()
 {
     ensurePrefsOpenRW();
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_BT);
-    char generated[11] = {0};
-    snprintf(generated, sizeof(generated), "NWXZS%02X%02X", mac[4], mac[5]);
-
     String saved = gPrefs.getString(NVS_KEY_DEV_ID, "");
-    if (saved.length() >= 3) {
+    // 旧版 10 字符 "NWXZSXXXX" 自动升级为 17 字符 "NWXZS" + 12 hex
+    if (saved.length() == 17 && saved.startsWith("NWXZS")) {
         strncpy(g_devId, saved.c_str(), sizeof(g_devId) - 1);
     } else {
-        strncpy(g_devId, generated, sizeof(g_devId) - 1);
+        uint8_t rnd[6];
+        for (int i = 0; i < 6; ++i) rnd[i] = (uint8_t)(esp_random() & 0xFF);
+        snprintf(g_devId, sizeof(g_devId), "NWXZS%02X%02X%02X%02X%02X%02X",
+                 rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5]);
         gPrefs.putString(NVS_KEY_DEV_ID, String(g_devId));
     }
 
@@ -414,6 +409,8 @@ static void loadOrGenDeviceIdentity()
         for (int i = 0; i < 32; ++i) g_devSecret[i] = (uint8_t)(esp_random() & 0xFF);
         gPrefs.putBytes(NVS_KEY_DEV_SECRET, g_devSecret, 32);
     }
+    // 刷完上电即可从串口读出每台的码，无需产线预置
+    DPRINTLN(String("[mp_ble] dev_id=") + String(g_devId));
 }
 
 static void initSettings()
