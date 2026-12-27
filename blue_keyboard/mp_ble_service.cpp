@@ -321,7 +321,7 @@ void mp_cmd(uint16_t conn, uint8_t op, uint8_t arg) {
 
   const bool queued = (op >= MP_CMD_MODE_GBK && op <= MP_CMD_MODE_RAWASCII) ||
                       op == MP_CMD_WIN_SPACE || op == MP_CMD_SHIFT_TOGGLE ||
-                      op == MP_CMD_SET_CONFIG;
+                      op == MP_CMD_SET_CONFIG || op == MP_CMD_READ_ACTIVATION;
   if (!queued) { mp_status(conn, MP_S_BAD_FRAME, 0, 0); return; }
   // 打字/排队中不再静默插入命令：明确回 BUSY，由小程序提示用户等待或取消
   if (mp_busy() || mp_queue_size() >= 3) { mp_status(conn, MP_S_BUSY, 0, 0); return; }
@@ -367,6 +367,13 @@ void mp_on_frame(uint16_t conn, const uint8_t* d, size_t len) {
     case MP_T_PING:
       mp_notify(conn, MP_N_PONG, 0, nullptr, 0);
       return;
+    case MP_T_CMD:
+      // 首次激活：鉴权前唯一允许的命令，读取设备自生成的 dev_id + dev_secret
+      if (n >= 1 && pl[0] == MP_CMD_READ_ACTIVATION) {
+        mp_cmd(conn, pl[0], n > 1 ? pl[1] : 0);
+        return;
+      }
+      break;
     default:
       break;
   }
@@ -562,6 +569,7 @@ void mp_ble_service_loop(void) {
       }
     } else { // MP_JOB_CMD
       uint8_t code = MP_S_BAD_FRAME;
+      bool reply = true;
       if (g_active.op >= MP_CMD_MODE_GBK && g_active.op <= MP_CMD_MODE_RAWASCII) {
         code = mp_inject_mode((uint8_t)g_active.op) ? MP_S_OK : MP_S_UNSUP_MODE;
       } else if (g_active.op == MP_CMD_WIN_SPACE) {
@@ -576,8 +584,30 @@ void mp_ble_service_loop(void) {
         const bool safe = (g_active.arg & MP_CFG_ARG_SAFEASCII) != 0;
         code = mp_port_apply_mode_runtime(m, safe) ? MP_S_OK : MP_S_UNSUP_MODE;
         if (code == MP_S_OK) g_cur_mode = m;
+      } else if (g_active.op == MP_CMD_READ_ACTIVATION) {
+        // 激活凭证 42B = dev_id(10) + dev_secret(32)，按 11B 分片（3B 头 + 11B = MTU=23 上限）
+        uint8_t id[10] = {0}, secret[32] = {0};
+        if (!mp_port_device_identity(id, secret)) {
+          code = MP_S_ENGINE;
+        } else {
+          uint8_t all[42];
+          memcpy(all, id, 10);
+          memcpy(all + 10, secret, 32);
+          const size_t chunk = 11;
+          const uint8_t total = (uint8_t)((sizeof(all) + chunk - 1) / chunk);
+          for (uint8_t s = 0; s < total; ++s) {
+            const size_t off = (size_t)s * chunk;
+            const size_t len = (sizeof(all) - off < chunk) ? (sizeof(all) - off) : chunk;
+            uint8_t pl[14] = {0};
+            pl[0] = s; pl[1] = total; pl[2] = (uint8_t)len;
+            memcpy(pl + 3, all + off, len);
+            mp_notify(g_active.conn, MP_N_ACTIVATION, s, pl, 3 + len);
+          }
+          code = MP_S_OK;
+          reply = false; // 小程序用 'activation' waiter，不回 STATUS 以免占用 status waiter
+        }
       }
-      mp_status(g_active.conn, code, 0, 0);
+      if (reply) mp_status(g_active.conn, code, 0, 0);
       g_activeValid = false;
     }
   }
