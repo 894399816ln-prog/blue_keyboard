@@ -585,16 +585,16 @@ void mp_ble_service_loop(void) {
         code = mp_port_apply_mode_runtime(m, safe) ? MP_S_OK : MP_S_UNSUP_MODE;
         if (code == MP_S_OK) g_cur_mode = m;
       } else if (g_active.op == MP_CMD_READ_ACTIVATION) {
-        // 激活凭证 42B = dev_id(10) + dev_secret(32)；按已协商 MTU 分片。
+        // 激活凭证 49B = dev_id(17 = "NWXZS" + 12 hex) + dev_secret(32)；按已协商 MTU 分片。
         // MTU=185 时一帧发完，避免连续 notify 在 WRITE_NR 无流控下丢帧；
         // MTU=23 时退化为 3B 头 + 11B/帧，并在帧间留间隔。
-        uint8_t id[10] = {0}, secret[32] = {0};
+        uint8_t id[17] = {0}, secret[32] = {0};
         if (!mp_port_device_identity(id, secret)) {
           code = MP_S_ENGINE;
         } else {
-          uint8_t all[42];
-          memcpy(all, id, 10);
-          memcpy(all + 10, secret, 32);
+          uint8_t all[49];
+          memcpy(all, id, 17);
+          memcpy(all + 17, secret, 32);
           auto pit = g_peers.find(g_active.conn);
           const size_t mtu = (pit != g_peers.end() && pit->second.mtu > 23)
                            ? (size_t)pit->second.mtu : 23;
@@ -606,7 +606,7 @@ void mp_ble_service_loop(void) {
           for (uint8_t s = 0; s < total; ++s) {
             const size_t off = (size_t)s * chunk;
             const size_t len = (sizeof(all) - off < chunk) ? (sizeof(all) - off) : chunk;
-            uint8_t pl[45] = {0}; // 3B 头 + 最多 42B 凭证
+            uint8_t pl[52] = {0}; // 3B 头 + 最多 49B 凭证
             pl[0] = s; pl[1] = total; pl[2] = (uint8_t)len;
             memcpy(pl + 3, all + off, len);
             mp_notify(g_active.conn, MP_N_ACTIVATION, s, pl, 3 + len);
