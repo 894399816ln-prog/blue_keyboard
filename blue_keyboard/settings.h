@@ -6,6 +6,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include "mp_ble_config.h"   // MP_BLE_SKIP_SETUP_PORTAL：恢复出厂时是否保留 setup_done
+#include <esp_random.h>      // esp_random()：设备根密钥自生成
 // esp_read_mac, ESP_MAC_BT 
 #include <esp_mac.h>  
 
@@ -63,6 +64,10 @@ extern bool g_allowMultiDev;
 extern uint8_t g_appKey[32];
 extern bool    g_appKeySet;
 
+// 每设备身份：统一固件刷任意多台，首次上电自生成并持久化，云端登记同一份
+extern char    g_devId[11];      // "NWXZSXXXX"，NUL 结尾
+extern uint8_t g_devSecret[32];  // 设备根密钥，绝不落盘到小程序；仅激活时上报云端一次
+
 // --- New NVS keys for initial web setup ---
 static const char* const NVS_KEY_SETUP_DONE   = "setup_done";   // 0/1
 static const char* const NVS_KEY_BLE_NAME     = "ble_name";     // string
@@ -102,6 +107,8 @@ static const char* const NVS_KEY_BLE_PASSKEY = "ble_pin";
 // app key generation/persistent storage
 static const char* const NVS_KEY_APPKEY     = "app_key32";   // 32 bytes
 static const char* const NVS_KEY_APPKEY_SET = "app_key_set"; // 0/1
+static const char* const NVS_KEY_DEV_ID     = "dev_id";      // string, "NWXZSXXXX"
+static const char* const NVS_KEY_DEV_SECRET = "dev_secret";  // 32 bytes
 
 ////////////////////////////////////////////////////////////////////
 // Keyboard layout (stored as uint8_t enum in NVS)
@@ -383,9 +390,36 @@ static inline void clearBlePasskey()
 // - Loads or generates MTLS AppKey.
 // Call once from setup().
 ////////////////////////////////////////////////////////////////////
+// 统一固件：每台首次上电用 BT MAC 派生公开 dev_id，用 esp_random() 生成 32B dev_secret，
+// 存进 NVS 后保持不变。云端在首次激活时登记同一份，之后用它签短期票据。
+static void loadOrGenDeviceIdentity()
+{
+    ensurePrefsOpenRW();
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_BT);
+    char generated[11] = {0};
+    snprintf(generated, sizeof(generated), "NWXZS%02X%02X", mac[4], mac[5]);
+
+    String saved = gPrefs.getString(NVS_KEY_DEV_ID, "");
+    if (saved.length() >= 3) {
+        strncpy(g_devId, saved.c_str(), sizeof(g_devId) - 1);
+    } else {
+        strncpy(g_devId, generated, sizeof(g_devId) - 1);
+        gPrefs.putString(NVS_KEY_DEV_ID, String(g_devId));
+    }
+
+    if (gPrefs.getBytesLength(NVS_KEY_DEV_SECRET) == 32) {
+        gPrefs.getBytes(NVS_KEY_DEV_SECRET, g_devSecret, 32);
+    } else {
+        for (int i = 0; i < 32; ++i) g_devSecret[i] = (uint8_t)(esp_random() & 0xFF);
+        gPrefs.putBytes(NVS_KEY_DEV_SECRET, g_devSecret, 32);
+    }
+}
+
 static void initSettings()
 {
     ensurePrefsOpenRW();
+    loadOrGenDeviceIdentity();
 	(void)loadOrGenBlePasskey();
 	
 	// initiliaze load ble name
