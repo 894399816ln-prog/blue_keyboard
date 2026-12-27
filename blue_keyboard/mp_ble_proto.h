@@ -36,6 +36,7 @@ extern "C" {
 // DEVICE -> APP（NOTIFY，长度必须 <= peer_mtu-3）
 #define MP_N_HELLO       0x81 // payload: caps(1) flags(1) mtu(2) mode(1) maxKB(1) nonce(8) = 14B
 #define MP_N_STATUS      0x82 // payload: code(1) progress(2) detail(2) = 5B
+#define MP_N_ACTIVATION  0x85 // 激活凭证分帧: seq(1) total(1) len(1) data(<=11)
 #define MP_N_ACK         0x83 // payload: type(1) seq(2) code(1) = 4B
 #define MP_N_PONG        0x84
 
@@ -55,6 +56,7 @@ extern "C" {
 #define MP_CMD_GET_STATUS      0x12
 #define MP_CMD_SHIFT_TOGGLE    0x13 // 点按 Shift：手动切微软拼音/搜狗的 中/英，固件不判断当前状态
 #define MP_CMD_SET_CONFIG      0x14 // arg: bit0-1=mode(0=不改,1=GBK,2=WINDEC), bit2=safeAscii；只改内存态，不写 NVS
+#define MP_CMD_READ_ACTIVATION 0x15 // 鉴权前可读：返回设备自生成的 dev_id + dev_secret（首次激活登记云端）
 
 #define MP_CFG_ARG_MODE_MASK   0x03
 #define MP_CFG_ARG_SAFEASCII   0x04
