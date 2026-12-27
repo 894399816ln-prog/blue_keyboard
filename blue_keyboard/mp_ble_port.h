@@ -40,6 +40,9 @@ bool mp_port_inject_mode_runtime(const char* tag);
 // 断开后把内存态恢复为 NVS 里的出厂/既有值（只读 NVS，不写）
 bool mp_port_reset_mode_runtime(void);
 
+// 读取设备自生成身份：id[10] = "NWXZSXXXX"，secret[32] = 每设备根密钥
+bool mp_port_device_identity(uint8_t id[10], uint8_t secret[32]);
+
 // 真随机数（ESP32-S3 上用 esp_random()）
 uint32_t mp_port_random(void);
 
